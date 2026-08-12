@@ -1143,6 +1143,44 @@ export function buildConversationContext(
 	return buildConversationContextEntries(conversation, options).map((entry) => entry.message);
 }
 
+/**
+ * Whether an assistant entry is a superseded partial that must be excluded
+ * from model context (and the UI projection): a completed assistant message
+ * whose stopReason is `error` or `aborted` and that a later attempt/retry
+ * replaced.
+ *
+ * The one exception is a *recovered* aborted partial — an `aborted` message
+ * immediately followed by its `stream_interrupted` / `stream_continued`
+ * recovery pair — which is a live continuation and stays. Positional
+ * adjacency IS the recovery contract: the signal pair is appended only while
+ * the aborted partial is the leaf, so a recovered partial is always
+ * immediately followed by its pair. Classification applies the same rule
+ * (submission-state.ts, `hasAdjacentStreamContinuation`) so it can never
+ * claim "recovered" for a partial this predicate excludes.
+ */
+export function isSupersededAssistantEntry(
+	path: readonly ReducedEntry[],
+	index: number,
+): boolean {
+	const entry = path[index];
+	if (entry?.type !== 'message' || entry.message.role !== 'assistant') return false;
+	const { stopReason } = entry.message;
+	if (stopReason !== 'error' && stopReason !== 'aborted') return false;
+	if (stopReason === 'aborted') {
+		const next = path[index + 1];
+		const afterNext = path[index + 2];
+		const recovered =
+			next?.type === 'message' &&
+			next.message.role === 'signal' &&
+			next.message.type === 'stream_interrupted' &&
+			afterNext?.type === 'message' &&
+			afterNext.message.role === 'signal' &&
+			afterNext.message.type === 'stream_continued';
+		if (recovered) return false;
+	}
+	return true;
+}
+
 function pathToContextEntries(
 	path: ReducedEntry[],
 	options: ConversationProjectionOptions,
@@ -1165,27 +1203,11 @@ function pathToContextEntries(
 			continue;
 		}
 		if (message.role === 'assistant') {
-			if (message.stopReason === 'error' || message.stopReason === 'aborted') {
-				// Positional adjacency IS the recovery contract: the signal pair
-				// is appended only while the aborted partial is the leaf, so a
-				// recovered partial is always immediately followed by its pair.
-				// Classification applies the same rule (submission-state.ts,
-				// `hasAdjacentStreamContinuation`) so it can never claim
-				// "recovered" for a partial this builder excludes from context.
-				const next = path[index + 1];
-				const afterNext = path[index + 2];
-				const resumable =
-					message.stopReason === 'aborted' &&
-					next?.type === 'message' &&
-					next.message.role === 'signal' &&
-					next.message.type === 'stream_interrupted' &&
-					afterNext?.type === 'message' &&
-					afterNext.message.role === 'signal' &&
-					afterNext.message.type === 'stream_continued';
-				if (!resumable) {
-					index += 1;
-					continue;
-				}
+			// A superseded error/aborted partial never reaches model context;
+			// see `isSupersededAssistantEntry` for the recovery exception.
+			if (isSupersededAssistantEntry(path, index)) {
+				index += 1;
+				continue;
 			}
 			const toolCalls = message.content.filter((block) => block.type === 'toolCall');
 			if (toolCalls.length > 0) {

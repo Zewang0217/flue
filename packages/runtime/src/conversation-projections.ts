@@ -6,7 +6,7 @@ import type {
 	ReducedEntry,
 	ReducedMessageEntry,
 } from './conversation-reducer.ts';
-import { getActiveConversationPath } from './conversation-reducer.ts';
+import { getActiveConversationPath, isSupersededAssistantEntry } from './conversation-reducer.ts';
 import { toolResultOutput, toolResultText } from './message-rendering.ts';
 import type { SubmissionState } from './submission-state.ts';
 import { classifySubmissionState } from './submission-state.ts';
@@ -223,8 +223,17 @@ export function projectConversationUi(
 	// every assistant step of a tracked submission folds into the submission's
 	// first assistant message, parts accumulating across steps in record order.
 	const responseBySubmission = new Map<string, ConversationUiMessage>();
-	for (const entry of getActiveConversationPath(conversation)) {
+	const path = getActiveConversationPath(conversation);
+	for (let index = 0; index < path.length; index++) {
+		const entry = path[index];
 		if (entry.type !== 'message') continue;
+		// A superseded error/aborted partial never reaches model context (the
+		// context builder skips it), so it must not fold into the projected
+		// response either — merging one would duplicate its text under the
+		// retry that replaced it. Recovered aborted partials (their
+		// stream_interrupted/stream_continued pair immediately following) are
+		// live continuations and stay, matching the context builder.
+		if (isSupersededAssistantEntry(path, index)) continue;
 		const projected = projectCompletedMessage(entry);
 		if (projected) {
 			if (projected.role === 'assistant' && projected.submissionId) {
